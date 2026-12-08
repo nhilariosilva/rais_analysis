@@ -216,8 +216,11 @@ def plot_model_convergence(thf_model, ax1 = None, ax2 = None, ax3 = None, ax4 = 
 def average_kaplan_meier(ts_grid,
                          S_ts_train, S_ts_test,
                          y_train, delta_train, y_test, delta_test,
-                         show_individual = False, ax1 = None, ax2 = None):
-
+                         entry_train = None, entry_test = None,
+                         show_individual = False,
+                         show_km = True, km_color = "blue", km_curve_label = None,
+                         avg_curve_label = None, avg_curve_color = "red",
+                         ax1 = None, ax2 = None):
     S_avg_train = np.mean(S_ts_train, axis = 1)
     S_avg_test = np.mean(S_ts_test, axis = 1)
     
@@ -234,21 +237,31 @@ def average_kaplan_meier(ts_grid,
         
         for j in range(S_ts_test.shape[1]):
             ax2.plot(ts_grid, S_ts_test[:,j], color = "black", alpha = 0.2, linewidth = 0.8)
-    
-    km = lifelines.KaplanMeierFitter()
-    
-    km.fit(y_train, delta_train)
-    km.plot(ax = ax1, ci_show = False, show_censors = False, label = "Kaplan-Meier Train", color = colors[0])
-    ax1.plot(ts_grid.flatten(), S_avg_train, color = "red", label = "Average survival curve")
-    
-    km.fit(y_test, delta_test)
-    km.plot(ax = ax2, ci_show = False, show_censors = False, label = "Kaplan-Meier Test", color = colors[0])
-    ax2.plot(ts_grid.flatten(), S_avg_test, color = "red", label = "Average survival curve")
+
+    if(show_km):
+        km_legend = True
+        if(km_curve_label is None):
+            km_legend = False
+
+        km_label_train = "{}_Train".format(km_curve_label) if km_curve_label is not None else "_nolegend_"
+        km_label_test = "{}_Test".format(km_curve_label) if km_curve_label is not None else "_nolegend_"
+        
+        km = lifelines.KaplanMeierFitter()
+        km.fit(y_train, delta_train, entry = entry_train)
+        km.plot(ax = ax1, ci_show = False, show_censors = False, label = km_label_train, color = km_color, legend = km_legend)
+        km.fit(y_test, delta_test, entry = entry_test)
+        km.plot(ax = ax2, ci_show = False, show_censors = False, label = km_label_test, color = km_color, legend = km_legend)
+
+    ax1.plot(ts_grid.flatten(), S_avg_train, color = avg_curve_color, label = "{} - Train".format(avg_curve_label))
+    ax2.plot(ts_grid.flatten(), S_avg_test, color = avg_curve_color, label = "{} - Test".format(avg_curve_label))
     
     ax1.set_ylim(0,1.05)
     ax1.set_title("Training set")
     ax2.set_ylim(0,1.05)
     ax2.set_title("Test set")
+    if(avg_curve_label is not None or km_curve_label is not None):
+        ax1.legend()
+        ax2.legend()
 
 def optimal_split_risk_group_test(y_train, delta_train, y_test, delta_test,
                                   risk_score_train, risk_score_test, plot = False):
