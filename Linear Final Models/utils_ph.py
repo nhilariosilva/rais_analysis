@@ -45,6 +45,55 @@ from pathlib import Path
 
 import bct
 
+@tf.custom_gradient
+def _neg_inv_mills(z):
+    # Computes g'(z) = -phi(z) / S(z) = -r(z) with an exact, NaN-free derivative g''(z)
+    threshold = tf.cast(8.0, z.dtype)
+    log_2pi = tf.cast(1.8378770664093453, z.dtype)
+    std_normal = tfp.distributions.Normal(
+        loc=tf.cast(0.0, z.dtype),
+        scale=tf.cast(1.0, z.dtype)
+    )
+    mask = z > threshold
+
+    # Double-where prevents out-of-range inputs from ever entering the unused branch
+    z_lo = tf.where(mask, tf.zeros_like(z), z)
+    z_hi = tf.where(mask, z, tf.fill(tf.shape(z), threshold))
+
+    # Exact branch (z <= 8): safe in float32, no underflow
+    log_phi_lo = -0.5 * (log_2pi + tf.square(z_lo))
+    r_lo = tf.exp(log_phi_lo - std_normal.log_survival_function(z_lo))
+
+    # Asymptotic branch (z > 8)
+    inv_z = 1.0 / z_hi
+    inv_z2 = inv_z * inv_z
+    r_hi = z_hi + inv_z * (1.0 - inv_z2 * (2.0 - 10.0 * inv_z2))
+
+    r = tf.where(mask, r_hi, r_lo)
+
+    def grad(upstream):
+        # g''(z) = d/dz[-r(z)] = r(z) * (z - r(z))
+        g2_lo = r_lo * (z_lo - r_lo)
+        g2_hi = -1.0 + inv_z2 * (1.0 - inv_z2 * (6.0 - 50.0 * inv_z2))
+        g2 = tf.where(mask, g2_hi, g2_lo)
+        return upstream * g2
+
+    return -r, grad
+
+
+@tf.custom_gradient
+def safe_log_sf(z):
+    std_normal = tfp.distributions.Normal(
+        loc=tf.cast(0.0, z.dtype),
+        scale=tf.cast(1.0, z.dtype)
+    )
+    val = std_normal.log_survival_function(z)
+
+    def grad(upstream):
+        return upstream * _neg_inv_mills(z)
+
+    return val, grad
+
 
 def get_simple_model( dist, theta_init = None, warmup_times = None ):
     '''
@@ -177,9 +226,10 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
             normal_dist = tfp.distributions.Normal(loc = 0.0, scale = 1.0)
             z_score = (sqrt_y_b - sqrt_b_y) / a
 
-            
-            log_S_base = normal_dist.log_survival_function(z_score)
-
+            # When differentiating this function twice, there are severe numerical problems. i.e. our Hessian matrix will be problematic
+            # To fix that, we explicitly use the inverse Mills ratio (equals to the hazard function) expansion as a taylor series
+            # log_S_base = normal_dist.log_survival_function(z_score)
+            log_S_base = safe_log_sf(z_score)
             
             log_f_base = -tf.math.log(2*tf.math.sqrt(2 * pi)) - log_a - log_b + \
                           tf.math.log( sqrt_b_y + tf.math.pow(sqrt_b_y, 3) ) - (y / b + b / (y + eps) - 2) / (2*a**2)
@@ -188,12 +238,8 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
             sqrt_b_entry = tf.math.sqrt( b / (entry+eps) )
             sqrt_entry_b = tf.math.sqrt( entry / b )
             z_score_entry = (sqrt_entry_b - sqrt_b_entry) / a
-
-            # When differentiating this function twice, there are severe numerical problems. i.e. our Hessian matrix will be problematic
-            # To fix that, we explicitly use the inverse Mills ratio (equals to the hazard function) expansion as a taylor series 
             # log_S_entry = normal_dist.log_survival_function(z_score_entry)
-            log_S_entry = normal_dist.log_survival_function(z_score_entry)
-            CORIGIRRRR QUANDO VOLTAR!!
+            log_S_entry = safe_log_sf(z_score_entry)
 
             loglik_terms = delta * log_h_base + log_S_base - log_S_entry
             return -tf.reduce_sum(loglik_terms)
@@ -557,13 +603,16 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
             z_score = (sqrt_y_b - sqrt_b_y) / a
             
             normal_dist = tfp.distributions.Normal(loc = 0.0, scale = 1.0)
-            log_S0 = normal_dist.log_survival_function(z_score)
+            # log_S0 = normal_dist.log_survival_function(z_score)
+            log_S0 = safe_log_sf(z_score)
+            
             log_h0 = log_f0 - log_S0
 
             sqrt_b_entry = tf.math.sqrt( b / (entry+eps) )
             sqrt_entry_b = tf.math.sqrt( entry / b )
             z_score_entry = (sqrt_entry_b - sqrt_b_entry) / a
-            log_S0_entry = normal_dist.log_survival_function(z_score_entry)
+            # log_S0_entry = normal_dist.log_survival_function(z_score_entry)
+            log_S0_entry = safe_log_sf(z_score_entry)
             
             r_z = tf.matmul(z, beta)
             loglik_terms = delta * ( r_z + log_h0 ) + tf.math.exp(r_z) * (log_S0 - log_S0_entry)
