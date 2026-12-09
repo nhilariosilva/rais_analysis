@@ -217,7 +217,7 @@ def average_kaplan_meier(ts_grid,
                          S_ts_train, S_ts_test,
                          y_train, delta_train, y_test, delta_test,
                          entry_train = None, entry_test = None,
-                         show_individual = False,
+                         show_model = True, show_individual = False,
                          show_km = True, km_color = "blue", km_curve_label = None,
                          avg_curve_label = None, avg_curve_color = "red",
                          ax1 = None, ax2 = None):
@@ -252,14 +252,16 @@ def average_kaplan_meier(ts_grid,
         km.fit(y_test, delta_test, entry = entry_test)
         km.plot(ax = ax2, ci_show = False, show_censors = False, label = km_label_test, color = km_color, legend = km_legend)
 
-    ax1.plot(ts_grid.flatten(), S_avg_train, color = avg_curve_color, label = "{} - Train".format(avg_curve_label))
-    ax2.plot(ts_grid.flatten(), S_avg_test, color = avg_curve_color, label = "{} - Test".format(avg_curve_label))
+    if(show_model):
+        ax1.plot(ts_grid.flatten(), S_avg_train, color = avg_curve_color, label = "{} - Train".format(avg_curve_label))
+        ax2.plot(ts_grid.flatten(), S_avg_test, color = avg_curve_color, label = "{} - Test".format(avg_curve_label))
     
     ax1.set_ylim(0,1.05)
     ax1.set_title("Training set")
     ax2.set_ylim(0,1.05)
     ax2.set_title("Test set")
-    if(avg_curve_label is not None or km_curve_label is not None):
+    if( (avg_curve_label is not None and show_model) or (km_curve_label is not None and show_km) ):
+        print("ASlaçsaskas")
         ax1.legend()
         ax2.legend()
 
