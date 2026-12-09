@@ -243,8 +243,8 @@ def average_kaplan_meier(ts_grid,
         if(km_curve_label is None):
             km_legend = False
 
-        km_label_train = "{}_Train".format(km_curve_label) if km_curve_label is not None else "_nolegend_"
-        km_label_test = "{}_Test".format(km_curve_label) if km_curve_label is not None else "_nolegend_"
+        km_label_train = km_curve_label if km_curve_label is not None else "_nolegend_"
+        km_label_test = km_curve_label if km_curve_label is not None else "_nolegend_"
         
         km = lifelines.KaplanMeierFitter()
         km.fit(y_train, delta_train, entry = entry_train)
@@ -253,15 +253,14 @@ def average_kaplan_meier(ts_grid,
         km.plot(ax = ax2, ci_show = False, show_censors = False, label = km_label_test, color = km_color, legend = km_legend)
 
     if(show_model):
-        ax1.plot(ts_grid.flatten(), S_avg_train, color = avg_curve_color, label = "{} - Train".format(avg_curve_label))
-        ax2.plot(ts_grid.flatten(), S_avg_test, color = avg_curve_color, label = "{} - Test".format(avg_curve_label))
+        ax1.plot(ts_grid.flatten(), S_avg_train, color = avg_curve_color, label = avg_curve_label)
+        ax2.plot(ts_grid.flatten(), S_avg_test, color = avg_curve_color, label = avg_curve_label)
     
     ax1.set_ylim(0,1.05)
     ax1.set_title("Training set")
     ax2.set_ylim(0,1.05)
     ax2.set_title("Test set")
     if( (avg_curve_label is not None and show_model) or (km_curve_label is not None and show_km) ):
-        print("ASlaçsaskas")
         ax1.legend()
         ax2.legend()
 
