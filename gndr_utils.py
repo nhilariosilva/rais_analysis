@@ -214,15 +214,17 @@ def plot_model_convergence(thf_model, ax1 = None, ax2 = None, ax3 = None, ax4 = 
 
 
 def average_kaplan_meier(ts_grid,
-                         S_ts_train, S_ts_test,
+                         S_ts_train, S_ts_test, w_ts_train, w_ts_test,
                          y_train, delta_train, y_test, delta_test,
                          entry_train = None, entry_test = None,
                          show_model = True, show_individual = False,
                          show_km = True, km_color = "blue", km_curve_label = None,
                          avg_curve_label = None, avg_curve_color = "red",
                          ax1 = None, ax2 = None):
-    S_avg_train = np.mean(S_ts_train, axis = 1)
-    S_avg_test = np.mean(S_ts_test, axis = 1)
+    # IPW average for the survival curves.
+    # This quantity converges to the true survival marginal function (as the left truncated Kaplan-Meier) with correct model specifications
+    S_avg_train = np.average(S_ts_train, axis = 1, weights = w_ts_train)
+    S_avg_test = np.average(S_ts_test, axis = 1, weights = w_ts_test)
     
     if(ax1 is None or ax2 is None):
         fig, ax = plt.subplots(nrows = 1, ncols = 2, figsize = (12,6))

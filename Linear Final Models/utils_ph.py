@@ -45,6 +45,14 @@ from pathlib import Path
 
 import bct
 
+def format_numpy(x):
+    # Handle TensorFlow tensors (eager execution)
+    if hasattr(x, "numpy") and callable(x.numpy):
+        return x.numpy()
+
+    # Handle pd.Series, lists, tuples, scalars, and existing np.ndarrays
+    return np.asarray(x)
+
 @tf.custom_gradient
 def _neg_inv_mills(z):
     # Computes g'(z) = -phi(z) / S(z) = -r(z) with an exact, NaN-free derivative g''(z)
@@ -647,7 +655,7 @@ def build_PH_model( Z, dist, theta_init = None, beta_init = None, warmup_times =
 
     return parameters, loglikelihood_loss, neural_network, neural_network_call, neural_network_call_nolast
 
-def get_survival_exp(model, y_train, entry_train, z_train, X_train, y_test, entry_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
+def get_survival_exp(model, y_train, delta_train, entry_train, z_train, X_train, y_test, delta_test, entry_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
 
     if(simple):
         scale_train = model.predict("scale")
@@ -695,35 +703,40 @@ def get_survival_exp(model, y_train, entry_train, z_train, X_train, y_test, entr
 
     # IPW-weighted marginal survival curves conditioned on t0
     if simple:
-        w_train = np.ones(len(y_train))
-        w_test = np.ones(len(y_test))
-        S_marg_ipw_train = S_ts_train.flatten()
-        S_marg_ipw_test = S_ts_test.flatten()
+        w_ts_train = np.array([1.0])
+        w_ts_test = np.array([1.0])
     else:
         # P(T > L_i | T > t0, x_i, z_i)
         S_entry_t0_train = np.exp( exp_r_z_train * (log_S0_entry_train - log_S0_t0_train) )
         S_entry_t0_test = np.exp( exp_r_z_test * (log_S0_entry_test - log_S0_t0_test) )
 
         # Inverse probability of truncation weights (clipped to limit variance from extreme L_i)
-        w_train = 1.0 / np.clip(S_entry_t0_train, min_prob, 1.0)
-        w_test = 1.0 / np.clip(S_entry_t0_test, min_prob, 1.0)
-
-        S_marg_ipw_train = np.average(S_ts_train, axis = 1, weights = w_train)
-        S_marg_ipw_test = np.average(S_ts_test, axis = 1, weights = w_test)
+        w_ts_train = 1.0 / np.clip(S_entry_t0_train, min_prob, 1.0)
+        w_ts_test = 1.0 / np.clip(S_entry_t0_test, min_prob, 1.0)
     
-    return {
+    return_dict = {
+        "y_train": y_train.astype("float32"),
+        "y_test": y_test.astype("float32"),
+        "delta_train": delta_train.astype("float32"),
+        "delta_test": delta_test.astype("float32"),
+        "entry_train": entry_train.astype("float32"),
+        "entry_test": entry_test.astype("float32"),
         "ts_grid": ts_grid,
         "S_ts_train": S_ts_train,
         "S_ts_test": S_ts_test,
-        "S_marg_ipw_train": S_marg_ipw_train,
-        "S_marg_ipw_test": S_marg_ipw_test,
+        "w_ts_train": w_ts_train,
+        "w_ts_test": w_ts_test,
         "S_train": S_train,
         "S_test": S_test,
         "H_train": H_train,
-        "H_test": H_test
+        "H_test": H_test,
+        "t0": t0,
+        "min_prob": min_prob
     }
+    # Convert all values in the dict to numpy
+    return {key: format_numpy(return_dict[key]).astype("float32") for key in return_dict}
 
-def get_survival_weibull(model, y_train, entry_train, z_train, X_train, y_test, entry_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
+def get_survival_weibull(model, y_train, delta_train, entry_train, z_train, X_train, y_test, delta_test, entry_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
 
     if(simple):
         shape_train = model.predict("shape")
@@ -776,39 +789,42 @@ def get_survival_weibull(model, y_train, entry_train, z_train, X_train, y_test, 
 
     # IPW-weighted marginal survival curves conditioned on t0
     if simple:
-        w_train = np.ones(len(y_train))
-        w_test = np.ones(len(y_test))
-        S_marg_ipw_train = S_ts_train.flatten()
-        S_marg_ipw_test = S_ts_test.flatten()
+        w_ts_train = np.array([1.0])
+        w_ts_test = np.array([1.0])
     else:
         # P(T > L_i | T > t0, x_i, z_i)
         S_entry_t0_train = np.exp( exp_r_z_train * (log_S0_entry_train - log_S0_t0_train) )
         S_entry_t0_test = np.exp( exp_r_z_test * (log_S0_entry_test - log_S0_t0_test) )
 
         # Inverse probability of truncation weights (clipped to limit variance from extreme L_i)
-        w_train = 1.0 / np.clip(S_entry_t0_train, min_prob, 1.0)
-        w_test = 1.0 / np.clip(S_entry_t0_test, min_prob, 1.0)
-
-        S_marg_ipw_train = np.average(S_ts_train, axis = 1, weights = w_train)
-        S_marg_ipw_test = np.average(S_ts_test, axis = 1, weights = w_test)
+        w_ts_train = 1.0 / np.clip(S_entry_t0_train, min_prob, 1.0)
+        w_ts_test = 1.0 / np.clip(S_entry_t0_test, min_prob, 1.0)
     
-    return {
+    return_dict = {
+        "y_train": y_train.astype("float32"),
+        "y_test": y_test.astype("float32"),
+        "delta_train": delta_train.astype("float32"),
+        "delta_test": delta_test.astype("float32"),
+        "entry_train": entry_train.astype("float32"),
+        "entry_test": entry_test.astype("float32"),
         "ts_grid": ts_grid,
         "S_ts_train": S_ts_train,
         "S_ts_test": S_ts_test,
-        "S_marg_ipw_train": S_marg_ipw_train,
-        "S_marg_ipw_test": S_marg_ipw_test,
+        "w_ts_train": w_ts_train,
+        "w_ts_test": w_ts_test,
         "S_train": S_train,
         "S_test": S_test,
         "H_train": H_train,
-        "H_test": H_test
+        "H_test": H_test,
+        "t0": t0,
+        "min_prob": min_prob
     }
+    # Convert all values in the dict to numpy
+    return {key: format_numpy(return_dict[key]).astype("float32") for key in return_dict}
 
 
-def get_survival_lognormal(model, y_train, entry_train, z_train, X_train, y_test, entry_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
-
+def get_survival_lognormal(model, y_train, delta_train, entry_train, z_train, X_train, y_test, delta_test, entry_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
     eps = 1.0e-7
-
     if(simple):
         mu_train = model.predict("mu")
         scale_train = model.predict("scale")
@@ -860,36 +876,41 @@ def get_survival_lognormal(model, y_train, entry_train, z_train, X_train, y_test
 
     # IPW-weighted marginal survival curves conditioned on t0
     if simple:
-        w_train = np.ones(len(y_train))
-        w_test = np.ones(len(y_test))
-        S_marg_ipw_train = S_ts_train.flatten()
-        S_marg_ipw_test = S_ts_test.flatten()
+        w_ts_train = np.array([1.0])
+        w_ts_test = np.array([1.0])
     else:
         # P(T > L_i | T > t0, x_i, z_i)
         S_entry_t0_train = np.exp( exp_r_z_train * (log_S0_entry_train - log_S0_t0_train) )
         S_entry_t0_test = np.exp( exp_r_z_test * (log_S0_entry_test - log_S0_t0_test) )
 
         # Inverse probability of truncation weights (clipped to limit variance from extreme L_i)
-        w_train = 1.0 / np.clip(S_entry_t0_train, min_prob, 1.0)
-        w_test = 1.0 / np.clip(S_entry_t0_test, min_prob, 1.0)
-
-        S_marg_ipw_train = np.average(S_ts_train, axis = 1, weights = w_train)
-        S_marg_ipw_test = np.average(S_ts_test, axis = 1, weights = w_test)
+        w_ts_train = 1.0 / np.clip(S_entry_t0_train, min_prob, 1.0)
+        w_ts_test = 1.0 / np.clip(S_entry_t0_test, min_prob, 1.0)
     
-    return {
+    return_dict = {
+        "y_train": y_train.astype("float32"),
+        "y_test": y_test.astype("float32"),
+        "delta_train": delta_train.astype("float32"),
+        "delta_test": delta_test.astype("float32"),
+        "entry_train": entry_train.astype("float32"),
+        "entry_test": entry_test.astype("float32"),
         "ts_grid": ts_grid,
         "S_ts_train": S_ts_train,
         "S_ts_test": S_ts_test,
-        "S_marg_ipw_train": S_marg_ipw_train,
-        "S_marg_ipw_test": S_marg_ipw_test,
+        "w_ts_train": w_ts_train,
+        "w_ts_test": w_ts_test,
         "S_train": S_train,
         "S_test": S_test,
         "H_train": H_train,
-        "H_test": H_test
+        "H_test": H_test,
+        "t0": t0,
+        "min_prob": min_prob
     }
+    # Convert all values in the dict to numpy
+    return {key: format_numpy(return_dict[key]).astype("float32") for key in return_dict}
 
 
-def get_survival_loglogistic(model, y_train, entry_train, z_train, X_train, y_test, entry_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
+def get_survival_loglogistic(model, y_train, delta_train, entry_train, z_train, X_train, y_test, delta_test, entry_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
 
     eps = 1.0e-7
 
@@ -947,33 +968,38 @@ def get_survival_loglogistic(model, y_train, entry_train, z_train, X_train, y_te
 
     # IPW-weighted marginal survival curves conditioned on t0
     if simple:
-        w_train = np.ones(len(y_train))
-        w_test = np.ones(len(y_test))
-        S_marg_ipw_train = S_ts_train.flatten()
-        S_marg_ipw_test = S_ts_test.flatten()
+        w_ts_train = np.array([1.0])
+        w_ts_test = np.array([1.0])
     else:
         # P(T > L_i | T > t0, x_i, z_i)
         S_entry_t0_train = np.exp( exp_r_z_train * (log_S0_entry_train - log_S0_t0_train) )
         S_entry_t0_test = np.exp( exp_r_z_test * (log_S0_entry_test - log_S0_t0_test) )
 
         # Inverse probability of truncation weights (clipped to limit variance from extreme L_i)
-        w_train = 1.0 / np.clip(S_entry_t0_train, min_prob, 1.0)
-        w_test = 1.0 / np.clip(S_entry_t0_test, min_prob, 1.0)
-
-        S_marg_ipw_train = np.average(S_ts_train, axis = 1, weights = w_train)
-        S_marg_ipw_test = np.average(S_ts_test, axis = 1, weights = w_test)
+        w_ts_train = 1.0 / np.clip(S_entry_t0_train, min_prob, 1.0)
+        w_ts_test = 1.0 / np.clip(S_entry_t0_test, min_prob, 1.0)
     
-    return {
+    return_dict = {
+        "y_train": y_train.astype("float32"),
+        "y_test": y_test.astype("float32"),
+        "delta_train": delta_train.astype("float32"),
+        "delta_test": delta_test.astype("float32"),
+        "entry_train": entry_train.astype("float32"),
+        "entry_test": entry_test.astype("float32"),
         "ts_grid": ts_grid,
         "S_ts_train": S_ts_train,
         "S_ts_test": S_ts_test,
-        "S_marg_ipw_train": S_marg_ipw_train,
-        "S_marg_ipw_test": S_marg_ipw_test,
+        "w_ts_train": w_ts_train,
+        "w_ts_test": w_ts_test,
         "S_train": S_train,
         "S_test": S_test,
         "H_train": H_train,
-        "H_test": H_test
+        "H_test": H_test,
+        "t0": t0,
+        "min_prob": min_prob
     }
+    # Convert all values in the dict to numpy
+    return {key: format_numpy(return_dict[key]).astype("float32") for key in return_dict}
 
 from scipy.stats import norm
     
