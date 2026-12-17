@@ -116,16 +116,16 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
         }
         
         def loglikelihood_loss(model, nn_output, data):
-            X, y, delta, entry = data
+            X, y, delta, L = data
             eps = tf.constant(1.0e-07, dtype=tf.float32)
         
             scale = model.get_variable("scale")
         
             log_h_base = -tf.math.log(scale + eps)
             log_S_base = -y / scale
-            log_S_entry = -entry / scale
+            log_S_L = -L / scale
             
-            loglik_terms = delta * log_h_base + log_S_base - log_S_entry
+            loglik_terms = delta * log_h_base + log_S_base - log_S_L
             return -tf.reduce_sum(loglik_terms)
 
     elif(dist == "weibull"):
@@ -136,7 +136,7 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
     
         def loglikelihood_loss(model, nn_output, data):
             # Unpack your data tuple
-            X, y, delta, entry = data
+            X, y, delta, L = data
             eps = tf.constant(1.0e-07, dtype = tf.float32)
             
             k = model.get_variable("shape")
@@ -144,9 +144,9 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
         
             log_h_base = tf.math.log(k) - k * tf.math.log(lam) + (k-1) * tf.math.log( y + eps )
             log_S_base = - (y / lam)**k
-            log_S_entry = - (entry / lam)**k
+            log_S_L = - (L / lam)**k
             
-            loglik_terms = delta * log_h_base + log_S_base - log_S_entry
+            loglik_terms = delta * log_h_base + log_S_base - log_S_L
             return -tf.reduce_sum(loglik_terms)
     
     elif(dist == "lognormal"):
@@ -157,14 +157,14 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
     
         def loglikelihood_loss(model, nn_output, data):
             # Unpack your data tuple
-            X, y, delta, entry = data
+            X, y, delta, L = data
             eps = tf.constant(1.0e-07, dtype = tf.float32)
             
             mu = model.get_variable("mu")
             scale = model.get_variable("scale")
 
             log_y = tf.math.log(y + eps)
-            log_entry = tf.math.log(entry + eps)
+            log_L = tf.math.log(L + eps)
             
             normal_dist = tfp.distributions.Normal(loc = mu, scale = scale)
             
@@ -176,9 +176,9 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
             log_f_base = normal_dist.log_prob(log_y) - log_y
             log_h_base = log_f_base - log_S_base
 
-            log_S_entry = normal_dist.log_survival_function( log_entry )
+            log_S_L = normal_dist.log_survival_function( log_L )
             
-            loglik_terms = delta * log_h_base + log_S_base - log_S_entry
+            loglik_terms = delta * log_h_base + log_S_base - log_S_L
             return -tf.reduce_sum(loglik_terms)
             
     elif(dist == "loglogistic"):
@@ -189,14 +189,14 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
     
         def loglikelihood_loss(model, nn_output, data):
             # Unpack your data tuple
-            X, y, delta, entry = data
+            X, y, delta, L = data
             eps = tf.constant(1.0e-07, dtype = tf.float32)
             
             a = model.get_variable("scale")
             b = model.get_variable("shape")
 
             log_y = tf.math.log(y + eps)
-            log_entry = tf.math.log(entry + eps)
+            log_L = tf.math.log(L + eps)
             
             log_b = tf.math.log(b)
             log_a = tf.math.log(a)
@@ -205,10 +205,10 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
             log_S_base = -log_terms
             log_h_base = log_b - b * log_a + (b-1) * log_y - log_terms
 
-            log_terms_entry = tf.math.softplus( b*( log_entry - log_a ) )
-            log_S_entry = -log_terms_entry
+            log_terms_L = tf.math.softplus( b*( log_L - log_a ) )
+            log_S_L = -log_terms_L
             
-            loglik_terms = delta * log_h_base + log_S_base - log_S_entry
+            loglik_terms = delta * log_h_base + log_S_base - log_S_L
             return -tf.reduce_sum(loglik_terms)
             
     elif( dist == "bs" ):        
@@ -219,7 +219,7 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
     
         def loglikelihood_loss(model, nn_output, data):
             # Unpack your data tuple
-            X, y, delta, entry = data
+            X, y, delta, L = data
             eps = tf.constant(1.0e-07, dtype = tf.float32)
             
             a = model.get_variable("shape")
@@ -243,13 +243,13 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
                           tf.math.log( sqrt_b_y + tf.math.pow(sqrt_b_y, 3) ) - (y / b + b / (y + eps) - 2) / (2*a**2)
             log_h_base = log_f_base - log_S_base
 
-            sqrt_b_entry = tf.math.sqrt( b / (entry+eps) )
-            sqrt_entry_b = tf.math.sqrt( entry / b )
-            z_score_entry = (sqrt_entry_b - sqrt_b_entry) / a
-            # log_S_entry = normal_dist.log_survival_function(z_score_entry)
-            log_S_entry = safe_log_sf(z_score_entry)
+            sqrt_b_L = tf.math.sqrt( b / (L+eps) )
+            sqrt_L_b = tf.math.sqrt( L / b )
+            z_score_L = (sqrt_L_b - sqrt_b_L) / a
+            # log_S_L = normal_dist.log_survival_function(z_score_L)
+            log_S_L = safe_log_sf(z_score_L)
 
-            loglik_terms = delta * log_h_base + log_S_base - log_S_entry
+            loglik_terms = delta * log_h_base + log_S_base - log_S_L
             return -tf.reduce_sum(loglik_terms)
     elif( dist == "bct" or dist == "box-cox-t" ):        
         def softplus_inv(u):
@@ -264,7 +264,7 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
     
         def loglikelihood_loss(model, nn_output, data):
             # Unpack your data tuple
-            X, y, delta, entry = data
+            X, y, delta, L = data
             eps = tf.constant(1.0e-07, dtype = tf.float32)
             
             mu = model.get_variable("mu")
@@ -282,9 +282,9 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
             log_S_base = bct.log_S(y, mu, sigma, nu, tau)            
             log_h_base = log_f_base - log_S_base
 
-            log_S_entry = bct.log_S(entry, mu, sigma, nu, tau)  
+            log_S_L = bct.log_S(L, mu, sigma, nu, tau)  
             
-            loglik_terms = delta * log_h_base + log_S_base - log_S_entry
+            loglik_terms = delta * log_h_base + log_S_base - log_S_L
             return -tf.reduce_sum(loglik_terms)
 
     # elif( dist == "inv-gaussian" ):
@@ -432,7 +432,7 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
 
         def loglikelihood_loss(model, nn_output, data):
             # Unpack your data tuple
-            X, z, y, delta, entry = data
+            X, z, y, delta, L = data
             eps = tf.constant(1.0e-07, dtype = tf.float32)
 
             # Scale of the exponential distribution
@@ -442,10 +442,10 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
 
             log_h0 = - tf.math.log(scale + eps)
             log_S0 = - y / scale
-            log_S0_entry = - entry / scale
+            log_S0_L = - L / scale
 
             r_z = tf.matmul(z, beta)
-            loglik_terms = delta * ( r_z + log_h0 ) + tf.math.exp(r_z) * (log_S0 - log_S0_entry)
+            loglik_terms = delta * ( r_z + log_h0 ) + tf.math.exp(r_z) * (log_S0 - log_S0_L)
             return -tf.reduce_sum(loglik_terms)
             
     elif(dist == "weibull"):
@@ -468,7 +468,7 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
     
         def loglikelihood_loss(model, nn_output, data):
             # Unpack your data tuple
-            X, z, y, delta, entry = data
+            X, z, y, delta, L = data
             eps = tf.constant(1.0e-07, dtype = tf.float32)
             
             k = model.get_variable("shape", nn_output)
@@ -478,14 +478,14 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
             log_k = tf.math.log(k)
             log_lam = tf.math.log(lam)
             log_y = tf.math.log(y + eps)
-            log_entry = tf.math.log(entry + eps)
+            log_L = tf.math.log(L + eps)
 
             log_h0 = log_k - k * log_lam + (k-1)*log_y
             log_S0 = - (y / lam)**k
-            log_S0_entry = - (entry / lam)**k
+            log_S0_L = - (L / lam)**k
             
             r_z = tf.matmul(z, beta)
-            loglik_terms = delta * ( r_z + log_h0 ) + tf.math.exp(r_z) * (log_S0 - log_S0_entry)
+            loglik_terms = delta * ( r_z + log_h0 ) + tf.math.exp(r_z) * (log_S0 - log_S0_L)
             return -tf.reduce_sum(loglik_terms)
             
     elif(dist == "lognormal"):
@@ -508,7 +508,7 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
     
         def loglikelihood_loss(model, nn_output, data):
             # Unpack your data tuple
-            X, z, y, delta, entry = data
+            X, z, y, delta, L = data
             eps = tf.constant(1.0e-07, dtype = tf.float32)
             
             mu = model.get_variable("mu", nn_output)
@@ -518,7 +518,7 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
             normal_dist = tfp.distributions.Normal(loc = mu, scale = scale)
 
             log_y = tf.math.log(y + eps)
-            log_entry = tf.math.log(entry + eps)
+            log_L = tf.math.log(L + eps)
             
             # Y ~ Lognormal(mu, sigma) => X = log(Y) ~ N(mu, sigma²)
             # P(Y > y) = P(log(Y) > log(y)) = P(X > log(y)) = S_N( log(y) )
@@ -528,10 +528,10 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
             log_f0 = normal_dist.log_prob(log_y) - log_y
             log_h0 = log_f0 - log_S0
 
-            log_S0_entry = normal_dist.log_survival_function(log_entry)
+            log_S0_L = normal_dist.log_survival_function(log_L)
             
             r_z = tf.matmul(z, beta)
-            loglik_terms = delta * ( r_z + log_h0 ) + tf.math.exp(r_z) * (log_S0 - log_S0_entry)
+            loglik_terms = delta * ( r_z + log_h0 ) + tf.math.exp(r_z) * (log_S0 - log_S0_L)
             return -tf.reduce_sum(loglik_terms)
             
     elif(dist == "loglogistic"):
@@ -554,7 +554,7 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
     
         def loglikelihood_loss(model, nn_output, data):
             # Unpack your data tuple
-            X, z, y, delta, entry = data
+            X, z, y, delta, L = data
             eps = tf.constant(1.0e-07, dtype = tf.float32)
             
             a = model.get_variable("scale", nn_output)
@@ -562,7 +562,7 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
             beta = model.get_variable("beta")[:,None]
 
             log_y = tf.math.log(y + eps)
-            log_entry = tf.math.log(entry + eps)
+            log_L = tf.math.log(L + eps)
             
             log_b = tf.math.log(b)
             log_a = tf.math.log(a)
@@ -570,11 +570,11 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
             log_h0 = log_b - b * log_a + (b-1)*log_y - log_terms
             log_S0 = -log_terms
 
-            log_terms_entry = tf.math.softplus( b*( log_entry - log_a ) )
-            log_S0_entry = -log_terms_entry
+            log_terms_L = tf.math.softplus( b*( log_L - log_a ) )
+            log_S0_L = -log_terms_L
             
             r_z = tf.matmul(z, beta)
-            loglik_terms = delta * ( r_z + log_h0 ) + tf.math.exp(r_z) * (log_S0 - log_S0_entry)
+            loglik_terms = delta * ( r_z + log_h0 ) + tf.math.exp(r_z) * (log_S0 - log_S0_L)
             return -tf.reduce_sum(loglik_terms)
             
         
@@ -655,7 +655,7 @@ def build_PH_model( Z, dist, theta_init = None, beta_init = None, warmup_times =
 
     return parameters, loglikelihood_loss, neural_network, neural_network_call, neural_network_call_nolast
 
-def get_survival_exp(model, y_train, delta_train, entry_train, z_train, X_train, y_test, delta_test, entry_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
+def get_survival_exp(model, y_train, delta_train, L_train, z_train, X_train, y_test, delta_test, L_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
 
     if(simple):
         scale_train = model.predict("scale")
@@ -683,20 +683,20 @@ def get_survival_exp(model, y_train, delta_train, entry_train, z_train, X_train,
     log_S0_ts_test = -ts_grid / scale_test
     log_S0_t0_test = -t0 / scale_test
 
-    # Log baseline survival at observed and entry times (conditioned on individual entry)
+    # Log baseline survival at observed and L times (conditioned on individual L)
     log_S0_train = - y_train / scale_train
-    log_S0_entry_train = - entry_train / scale_train
+    log_S0_L_train = - L_train / scale_train
     log_S0_test = - y_test / scale_test
-    log_S0_entry_test = - entry_test / scale_test
+    log_S0_L_test = - L_test / scale_test
 
     # Grid survival curves conditioned on common threshold t0
     # [ S_0(y) / S_0(t0) ]^{e^(z^T beta)}
     S_ts_train = np.exp( exp_r_z_train * (log_S0_ts_train - log_S0_t0_train) )
     S_ts_test = np.exp( exp_r_z_test * (log_S0_ts_test - log_S0_t0_test) )
 
-    # Observed cumulative hazard and survival conditioned on individual entry
-    H_train = -exp_r_z_train * (log_S0_train - log_S0_entry_train)
-    H_test = -exp_r_z_test * (log_S0_test - log_S0_entry_test)
+    # Observed cumulative hazard and survival conditioned on individual L
+    H_train = -exp_r_z_train * (log_S0_train - log_S0_L_train)
+    H_test = -exp_r_z_test * (log_S0_test - log_S0_L_test)
 
     S_train = np.exp(-H_train)
     S_test = np.exp(-H_test)
@@ -707,20 +707,20 @@ def get_survival_exp(model, y_train, delta_train, entry_train, z_train, X_train,
         w_ts_test = np.array([1.0])
     else:
         # P(T > L_i | T > t0, x_i, z_i)
-        S_entry_t0_train = np.exp( exp_r_z_train * (log_S0_entry_train - log_S0_t0_train) )
-        S_entry_t0_test = np.exp( exp_r_z_test * (log_S0_entry_test - log_S0_t0_test) )
+        S_L_t0_train = np.exp( exp_r_z_train * (log_S0_L_train - log_S0_t0_train) )
+        S_L_t0_test = np.exp( exp_r_z_test * (log_S0_L_test - log_S0_t0_test) )
 
         # Inverse probability of truncation weights (clipped to limit variance from extreme L_i)
-        w_ts_train = 1.0 / np.clip(S_entry_t0_train, min_prob, 1.0)
-        w_ts_test = 1.0 / np.clip(S_entry_t0_test, min_prob, 1.0)
+        w_ts_train = 1.0 / np.clip(S_L_t0_train, min_prob, 1.0)
+        w_ts_test = 1.0 / np.clip(S_L_t0_test, min_prob, 1.0)
     
     return_dict = {
         "y_train": y_train.astype("float32"),
         "y_test": y_test.astype("float32"),
         "delta_train": delta_train.astype("float32"),
         "delta_test": delta_test.astype("float32"),
-        "entry_train": entry_train.astype("float32"),
-        "entry_test": entry_test.astype("float32"),
+        "L_train": L_train.astype("float32"),
+        "L_test": L_test.astype("float32"),
         "ts_grid": ts_grid,
         "S_ts_train": S_ts_train,
         "S_ts_test": S_ts_test,
@@ -736,7 +736,7 @@ def get_survival_exp(model, y_train, delta_train, entry_train, z_train, X_train,
     # Convert all values in the dict to numpy
     return {key: format_numpy(return_dict[key]).astype("float32") for key in return_dict}
 
-def get_survival_weibull(model, y_train, delta_train, entry_train, z_train, X_train, y_test, delta_test, entry_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
+def get_survival_weibull(model, y_train, delta_train, L_train, z_train, X_train, y_test, delta_test, L_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
 
     if(simple):
         shape_train = model.predict("shape")
@@ -770,19 +770,19 @@ def get_survival_weibull(model, y_train, delta_train, entry_train, z_train, X_tr
     log_S0_ts_test = -(ts_grid / scale_test)**shape_test
     log_S0_t0_test = -(t0 / scale_test)**shape_test
 
-    # Log baseline survival at observed and entry times (conditioned on individual entry)
+    # Log baseline survival at observed and L times (conditioned on individual L)
     log_S0_train = -(y_train / scale_train)**shape_train
-    log_S0_entry_train = -(entry_train / scale_train)**shape_train
+    log_S0_L_train = -(L_train / scale_train)**shape_train
     log_S0_test = -(y_test / scale_test)**shape_test
-    log_S0_entry_test = -(entry_test / scale_test)**shape_test
+    log_S0_L_test = -(L_test / scale_test)**shape_test
 
     # Grid survival curves conditioned on common threshold t0
     S_ts_train = np.exp( exp_r_z_train * (log_S0_ts_train - log_S0_t0_train) )
     S_ts_test = np.exp( exp_r_z_test * (log_S0_ts_test - log_S0_t0_test) )
 
-    # Observed cumulative hazard and survival conditioned on individual entry
-    H_train = -exp_r_z_train * (log_S0_train - log_S0_entry_train)
-    H_test = -exp_r_z_test * (log_S0_test - log_S0_entry_test)
+    # Observed cumulative hazard and survival conditioned on individual L
+    H_train = -exp_r_z_train * (log_S0_train - log_S0_L_train)
+    H_test = -exp_r_z_test * (log_S0_test - log_S0_L_test)
 
     S_train = np.exp(-H_train)
     S_test = np.exp(-H_test)
@@ -793,20 +793,20 @@ def get_survival_weibull(model, y_train, delta_train, entry_train, z_train, X_tr
         w_ts_test = np.array([1.0])
     else:
         # P(T > L_i | T > t0, x_i, z_i)
-        S_entry_t0_train = np.exp( exp_r_z_train * (log_S0_entry_train - log_S0_t0_train) )
-        S_entry_t0_test = np.exp( exp_r_z_test * (log_S0_entry_test - log_S0_t0_test) )
+        S_L_t0_train = np.exp( exp_r_z_train * (log_S0_L_train - log_S0_t0_train) )
+        S_L_t0_test = np.exp( exp_r_z_test * (log_S0_L_test - log_S0_t0_test) )
 
         # Inverse probability of truncation weights (clipped to limit variance from extreme L_i)
-        w_ts_train = 1.0 / np.clip(S_entry_t0_train, min_prob, 1.0)
-        w_ts_test = 1.0 / np.clip(S_entry_t0_test, min_prob, 1.0)
+        w_ts_train = 1.0 / np.clip(S_L_t0_train, min_prob, 1.0)
+        w_ts_test = 1.0 / np.clip(S_L_t0_test, min_prob, 1.0)
     
     return_dict = {
         "y_train": y_train.astype("float32"),
         "y_test": y_test.astype("float32"),
         "delta_train": delta_train.astype("float32"),
         "delta_test": delta_test.astype("float32"),
-        "entry_train": entry_train.astype("float32"),
-        "entry_test": entry_test.astype("float32"),
+        "L_train": L_train.astype("float32"),
+        "L_test": L_test.astype("float32"),
         "ts_grid": ts_grid,
         "S_ts_train": S_ts_train,
         "S_ts_test": S_ts_test,
@@ -823,7 +823,7 @@ def get_survival_weibull(model, y_train, delta_train, entry_train, z_train, X_tr
     return {key: format_numpy(return_dict[key]).astype("float32") for key in return_dict}
 
 
-def get_survival_lognormal(model, y_train, delta_train, entry_train, z_train, X_train, y_test, delta_test, entry_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
+def get_survival_lognormal(model, y_train, delta_train, L_train, z_train, X_train, y_test, delta_test, L_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
     eps = 1.0e-7
     if(simple):
         mu_train = model.predict("mu")
@@ -857,19 +857,19 @@ def get_survival_lognormal(model, y_train, delta_train, entry_train, z_train, X_
     log_S0_ts_test = norm.logsf( np.log(ts_grid + eps), loc = mu_test, scale = scale_test )
     log_S0_t0_test = norm.logsf( np.log(t0 + eps), loc = mu_test, scale = scale_test )
 
-    # Log baseline survival at observed and entry times (conditioned on individual entry)
+    # Log baseline survival at observed and L times (conditioned on individual L)
     log_S0_train = norm.logsf( np.log(y_train + eps), loc = mu_train, scale = scale_train )
-    log_S0_entry_train = norm.logsf( np.log(entry_train + eps), loc = mu_train, scale = scale_train )
+    log_S0_L_train = norm.logsf( np.log(L_train + eps), loc = mu_train, scale = scale_train )
     log_S0_test = norm.logsf( np.log(y_test + eps), loc = mu_test, scale = scale_test )
-    log_S0_entry_test = norm.logsf( np.log(entry_test + eps), loc = mu_test, scale = scale_test )
+    log_S0_L_test = norm.logsf( np.log(L_test + eps), loc = mu_test, scale = scale_test )
 
     # Grid survival curves conditioned on common threshold t0
     S_ts_train = np.exp( exp_r_z_train * (log_S0_ts_train - log_S0_t0_train) )
     S_ts_test = np.exp( exp_r_z_test * (log_S0_ts_test - log_S0_t0_test) )
 
-    # Observed cumulative hazard and survival conditioned on individual entry
-    H_train = -exp_r_z_train * (log_S0_train - log_S0_entry_train)
-    H_test = -exp_r_z_test * (log_S0_test - log_S0_entry_test)
+    # Observed cumulative hazard and survival conditioned on individual L
+    H_train = -exp_r_z_train * (log_S0_train - log_S0_L_train)
+    H_test = -exp_r_z_test * (log_S0_test - log_S0_L_test)
 
     S_train = np.exp(-H_train)
     S_test = np.exp(-H_test)
@@ -880,20 +880,20 @@ def get_survival_lognormal(model, y_train, delta_train, entry_train, z_train, X_
         w_ts_test = np.array([1.0])
     else:
         # P(T > L_i | T > t0, x_i, z_i)
-        S_entry_t0_train = np.exp( exp_r_z_train * (log_S0_entry_train - log_S0_t0_train) )
-        S_entry_t0_test = np.exp( exp_r_z_test * (log_S0_entry_test - log_S0_t0_test) )
+        S_L_t0_train = np.exp( exp_r_z_train * (log_S0_L_train - log_S0_t0_train) )
+        S_L_t0_test = np.exp( exp_r_z_test * (log_S0_L_test - log_S0_t0_test) )
 
         # Inverse probability of truncation weights (clipped to limit variance from extreme L_i)
-        w_ts_train = 1.0 / np.clip(S_entry_t0_train, min_prob, 1.0)
-        w_ts_test = 1.0 / np.clip(S_entry_t0_test, min_prob, 1.0)
+        w_ts_train = 1.0 / np.clip(S_L_t0_train, min_prob, 1.0)
+        w_ts_test = 1.0 / np.clip(S_L_t0_test, min_prob, 1.0)
     
     return_dict = {
         "y_train": y_train.astype("float32"),
         "y_test": y_test.astype("float32"),
         "delta_train": delta_train.astype("float32"),
         "delta_test": delta_test.astype("float32"),
-        "entry_train": entry_train.astype("float32"),
-        "entry_test": entry_test.astype("float32"),
+        "L_train": L_train.astype("float32"),
+        "L_test": L_test.astype("float32"),
         "ts_grid": ts_grid,
         "S_ts_train": S_ts_train,
         "S_ts_test": S_ts_test,
@@ -910,7 +910,7 @@ def get_survival_lognormal(model, y_train, delta_train, entry_train, z_train, X_
     return {key: format_numpy(return_dict[key]).astype("float32") for key in return_dict}
 
 
-def get_survival_loglogistic(model, y_train, delta_train, entry_train, z_train, X_train, y_test, delta_test, entry_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
+def get_survival_loglogistic(model, y_train, delta_train, L_train, z_train, X_train, y_test, delta_test, L_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
 
     eps = 1.0e-7
 
@@ -949,19 +949,19 @@ def get_survival_loglogistic(model, y_train, delta_train, entry_train, z_train, 
     log_S0_ts_test = -np.logaddexp( 0.0, shape_test * (np.log(ts_grid + eps) - log_scale_test) )
     log_S0_t0_test = -np.logaddexp( 0.0, shape_test * (np.log(t0 + eps) - log_scale_test) )
 
-    # Log baseline survival at observed and entry times (conditioned on individual entry)
+    # Log baseline survival at observed and L times (conditioned on individual L)
     log_S0_train = -np.logaddexp( 0.0, shape_train * (np.log(y_train + eps) - log_scale_train) )
-    log_S0_entry_train = -np.logaddexp( 0.0, shape_train * (np.log(entry_train + eps) - log_scale_train) )
+    log_S0_L_train = -np.logaddexp( 0.0, shape_train * (np.log(L_train + eps) - log_scale_train) )
     log_S0_test = -np.logaddexp( 0.0, shape_test * (np.log(y_test + eps) - log_scale_test) )
-    log_S0_entry_test = -np.logaddexp( 0.0, shape_test * (np.log(entry_test + eps) - log_scale_test) )
+    log_S0_L_test = -np.logaddexp( 0.0, shape_test * (np.log(L_test + eps) - log_scale_test) )
 
     # Grid survival curves conditioned on common threshold t0
     S_ts_train = np.exp( exp_r_z_train * (log_S0_ts_train - log_S0_t0_train) )
     S_ts_test = np.exp( exp_r_z_test * (log_S0_ts_test - log_S0_t0_test) )
 
-    # Observed cumulative hazard and survival conditioned on individual entry
-    H_train = -exp_r_z_train * (log_S0_train - log_S0_entry_train)
-    H_test = -exp_r_z_test * (log_S0_test - log_S0_entry_test)
+    # Observed cumulative hazard and survival conditioned on individual L
+    H_train = -exp_r_z_train * (log_S0_train - log_S0_L_train)
+    H_test = -exp_r_z_test * (log_S0_test - log_S0_L_test)
 
     S_train = np.exp(-H_train)
     S_test = np.exp(-H_test)
@@ -972,20 +972,20 @@ def get_survival_loglogistic(model, y_train, delta_train, entry_train, z_train, 
         w_ts_test = np.array([1.0])
     else:
         # P(T > L_i | T > t0, x_i, z_i)
-        S_entry_t0_train = np.exp( exp_r_z_train * (log_S0_entry_train - log_S0_t0_train) )
-        S_entry_t0_test = np.exp( exp_r_z_test * (log_S0_entry_test - log_S0_t0_test) )
+        S_L_t0_train = np.exp( exp_r_z_train * (log_S0_L_train - log_S0_t0_train) )
+        S_L_t0_test = np.exp( exp_r_z_test * (log_S0_L_test - log_S0_t0_test) )
 
         # Inverse probability of truncation weights (clipped to limit variance from extreme L_i)
-        w_ts_train = 1.0 / np.clip(S_entry_t0_train, min_prob, 1.0)
-        w_ts_test = 1.0 / np.clip(S_entry_t0_test, min_prob, 1.0)
+        w_ts_train = 1.0 / np.clip(S_L_t0_train, min_prob, 1.0)
+        w_ts_test = 1.0 / np.clip(S_L_t0_test, min_prob, 1.0)
     
     return_dict = {
         "y_train": y_train.astype("float32"),
         "y_test": y_test.astype("float32"),
         "delta_train": delta_train.astype("float32"),
         "delta_test": delta_test.astype("float32"),
-        "entry_train": entry_train.astype("float32"),
-        "entry_test": entry_test.astype("float32"),
+        "L_train": L_train.astype("float32"),
+        "L_test": L_test.astype("float32"),
         "ts_grid": ts_grid,
         "S_ts_train": S_ts_train,
         "S_ts_test": S_ts_test,
