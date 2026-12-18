@@ -122,33 +122,105 @@ def iota_t_LiMi(t, Li, Mi):
     """
     return tf.where(Li > 0, t - Li, t + Mi)
 
-def gamma_i_t(t, Li, Mi, gammas):
-    """
-        For each L_i and M_i, evaluate the gamma^{(i)} function at t, considering the necessary shifts.
-    """
+def gamma_i_t(t, Li, Mi, gammas, periodic = False):
     t = tf.cast(t, tf.float32)
     Li = tf.cast(Li, tf.float32)
     Mi = tf.cast(Mi, tf.float32)
     gammas = tf.cast(gammas, tf.float32)
-    
+
     # Maps times into w coordinates for general gamma(t) function
     w = iota_t_LiMi(t, Li, Mi)
+    # Wrap the cycle around [0,1] and ensure a repeating cycle if periodic = True
+    w_eval = tf.math.floormod(w, tf.cast(1.0, tf.float32)) if periodic else w
 
     # Split the unit into len(gamma) (12 months) pieces
     num_gammas = tf.shape(gammas)[0]
     edges = tf.linspace(tf.cast(0.0, tf.float32), tf.cast(1.0, tf.float32), num_gammas + 1)
-    
-    w_shape = tf.shape(w)
-    iota_idx = tf.searchsorted(edges[1:-1], tf.reshape(w, [-1]), side = "right")
-    iota_idx = tf.reshape(iota_idx, w_shape)
-    
-    out = tf.gather(gammas, iota_idx)
 
-    # If time falls outsize the 2024 window study, defaults function to one
-    in_2024 = (w >= tf.cast(0.0, tf.float32)) & (w <= tf.cast(1.0, tf.float32))
-    out = tf.where(in_2024, out, tf.ones_like(out))
+    w_shape = tf.shape(w)
+    iota_idx = tf.searchsorted(edges[1:-1], tf.reshape(w_eval, [-1]), side="right")
+    iota_idx = tf.reshape(iota_idx, w_shape)
+
+    out = tf.gather(gammas, iota_idx)
     
-    return out
+    # Since this considers only the survival conditional to T > L_i, there when t < L_i we have zero risk
+    return tf.where(t >= Li, out, tf.zeros_like(out))
+
+def H0_exp(t, scale):
+    eps = tf.constant(1.0e-7, dtype=tf.float32)
+    t = tf.cast(t, tf.float32)
+    scale = tf.cast(scale, tf.float32)
+    return tf.maximum(t, 0.0) / (scale + eps)
+
+def H0_weibull(t, shape, scale):
+    eps = tf.constant(1.0e-7, dtype=tf.float32)
+    t = tf.cast(t, tf.float32)
+    shape = tf.cast(shape, tf.float32)
+    scale = tf.cast(scale, tf.float32)
+
+    pos = t > 0.0
+    safe_t = tf.where(pos, t, tf.ones_like(t))
+    val = tf.math.exp(shape * (tf.math.log(safe_t) - tf.math.log(scale + eps)))
+    return tf.where(pos, val, tf.zeros_like(val))
+
+def H0_lognormal(t, mu, scale):
+    eps = tf.constant(1.0e-7, dtype=tf.float32)
+    t = tf.cast(t, tf.float32)
+    mu = tf.cast(mu, tf.float32)
+    scale = tf.cast(scale, tf.float32)
+
+    pos = t > 0.0
+    safe_t = tf.where(pos, t, tf.ones_like(t))
+    z = (tf.math.log(safe_t) - mu) / (scale + eps)
+    val = -safe_log_sf(z)
+    return tf.where(pos, val, tf.zeros_like(val))
+
+def H0_loglogistic(t, shape, scale):
+    eps = tf.constant(1.0e-7, dtype=tf.float32)
+    t = tf.cast(t, tf.float32)
+    shape = tf.cast(shape, tf.float32)
+    scale = tf.cast(scale, tf.float32)
+
+    pos = t > 0.0
+    safe_t = tf.where(pos, t, tf.ones_like(t))
+    val = tf.math.softplus(shape * (tf.math.log(safe_t) - tf.math.log(scale + eps)))
+    return tf.where(pos, val, tf.zeros_like(val))
+
+
+def get_H(t, Li, Mi, H0, gammas, r_z = 0.0):
+    """
+        Recover the cumulative hazard assuming a general PH framework with r_z = z^T beta. We assume the Lexis formulation according to months.
+    """
+    # Reshape everything to avoid undesired broadcasting when evaluating function
+    t_shape = tf.shape(t)
+    t_col = tf.reshape(tf.cast(t, tf.float32), [-1, 1])
+    L_col = tf.reshape(tf.cast(Li, tf.float32), [-1, 1])
+    M_col = tf.reshape(tf.cast(Mi, tf.float32), [-1, 1])
+    gammas_row = tf.reshape(tf.cast(gammas, tf.float32), [1, -1])
+
+    # Treats the linear predictor both in simple and PH cases
+    r_z_t = tf.cast(r_z, tf.float32)
+    if(r_z_t.shape.rank is not None and r_z_t.shape.rank > 0):
+        r_z_t = tf.reshape(r_z_t, [-1, 1])
+
+    # 12 monthly bins in calendar space w: [0, 1/12), ..., [11/12, +inf)
+    inner = tf.range(1, 12, dtype = tf.float32) / 12.0
+    jm1_12 = tf.reshape(tf.concat([[0.0], inner], axis = 0), [1, 12])
+    j_12 = tf.reshape(tf.concat([inner, [float("inf")]], axis = 0), [1, 12])
+    
+    # Map calendar knots to tenure space and clamp to [L_i, t]
+    shift = tf.where(L_col > 0.0, L_col, -M_col)
+    a_ij = tf.clip_by_value(shift + jm1_12, L_col, t_col)  # (N, 12)
+    b_ij = tf.clip_by_value(shift + j_12, L_col, t_col)    # (N, 12)
+
+    
+    H_base = tf.math.reduce_sum(gammas_row * (H0(b_ij) - H0(a_ij)), axis = -1, keepdims = True)
+    H = tf.math.exp(r_z_t) * H_base
+
+    # print("H_base", H_base.shape)
+    # print("H", H.shape)
+    # print("Final", tf.reshape(H, t_shape).shape)
+    return tf.reshape(H, t_shape)
 
 def get_simple_model( dist, theta_init = None, warmup_times = None ):
     '''
@@ -166,19 +238,24 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
         def loglikelihood_loss(model, nn_output, data):
             X, y, delta, L, M = data
             eps = tf.constant(1.0e-07, dtype=tf.float32)
-        
+    
             scale = model.get_variable("scale")
             raw_gammas = model.get_variable("raw_gammas")
-            gammas = get_constant_gammas( raw_gammas )
+            gammas = get_constant_gammas(raw_gammas)
+    
+            H_y = get_H(y, L, M, lambda u: H0_exp(u, scale), gammas, r_z = 0.0)
+            # print("H_y", H_y.shape)
+    
+            gamma_i_y = gamma_i_t(y, L, M, gammas, periodic = False)
+            log_gamma_i_y = tf.math.log(gamma_i_y + eps)
+            # print("gamma_i_y", gamma_i_y.shape)
         
-            log_h_base = -tf.math.log(scale + eps)
-            log_S_base = -y / scale
-            log_S_L = -L / scale
-
-            gamma_i_y = gamma_i_t(y, Li, Mi, gammas)
-            log_gamma_i_y = tf.math.log(gamma_i_t(y, L, M, gammas))
             
-            loglik_terms = delta * (log_h_base + log_gamma_i_y) + gamma_i_y * (log_S_base - log_S_L)
+            log_h = -tf.math.log(scale + eps) + log_gamma_i_y
+    
+            loglik_terms = delta * log_h - H_y
+
+            # print("loglik_terms", loglik_terms)
             return -tf.reduce_sum(loglik_terms)
 
     elif(dist == "weibull"):
@@ -189,23 +266,23 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
         }
     
         def loglikelihood_loss(model, nn_output, data):
-            # Unpack your data tuple
             X, y, delta, L, M = data
-            eps = tf.constant(1.0e-07, dtype = tf.float32)
-            
-            k = model.get_variable("shape")
-            lam = model.get_variable("scale")
+            eps = tf.constant(1.0e-07, dtype=tf.float32)
+    
+            shape = model.get_variable("shape")
+            scale = model.get_variable("scale")
             raw_gammas = model.get_variable("raw_gammas")
-            
-            log_h_base = tf.math.log(k) - k * tf.math.log(lam) + (k-1) * tf.math.log( y + eps )
-            log_S_base = - (y / lam)**k
-            log_S_L = - (L / lam)**k
-
-            gammas = get_constant_gammas( raw_gammas )
-            gamma_i_y = gamma_i_t(y, Li, Mi, gammas)
-            log_gamma_i_y = tf.math.log(gamma_i_t(y, L, M, gammas))
-
-            loglik_terms = delta * (log_h_base + log_gamma_i_y) + gamma_i_y * (log_S_base - log_S_L)
+            gammas = get_constant_gammas(raw_gammas)
+    
+            H_y = get_H(y, L, M, lambda u: H0_weibull(u, shape, scale), gammas, r_z = 0.0)
+    
+            gamma_i_y = gamma_i_t(y, L, M, gammas)
+            log_gamma_i_y = tf.math.log(gamma_i_y + eps)
+    
+            log_h_base = tf.math.log(shape + eps) - shape * tf.math.log(scale + eps) + (shape - 1.0) * tf.math.log(y + eps)
+            log_h = log_h_base + log_gamma_i_y
+    
+            loglik_terms = delta * log_h - H_y
             return -tf.reduce_sum(loglik_terms)
     
     elif(dist == "lognormal"):
@@ -216,34 +293,28 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
         }
     
         def loglikelihood_loss(model, nn_output, data):
-            # Unpack your data tuple
             X, y, delta, L, M = data
-            eps = tf.constant(1.0e-07, dtype = tf.float32)
-            
+            eps = tf.constant(1.0e-07, dtype=tf.float32)
+    
             mu = model.get_variable("mu")
             scale = model.get_variable("scale")
             raw_gammas = model.get_variable("raw_gammas")
-
+            gammas = get_constant_gammas(raw_gammas)
+    
+            H_y = get_H(y, L, M, lambda u: H0_lognormal(u, mu, scale), gammas, r_z = 0.0)
+    
+            gamma_i_y = gamma_i_t(y, L, M, gammas)
+            log_gamma_i_y = tf.math.log(gamma_i_y + eps)
+    
             log_y = tf.math.log(y + eps)
-            log_L = tf.math.log(L + eps)
-            
-            normal_dist = tfp.distributions.Normal(loc = mu, scale = scale)
-            
-            # Y ~ Lognormal(mu, sigma) => X = log(Y) ~ N(mu, sigma²)
-            # P(Y > y) = P(log(Y) > log(y)) = P(X > log(y)) = S_N( log(y) )
-            log_S_base = normal_dist.log_survival_function( log_y )
-            # P(Y <= y) = Phi( (log(y) - mu) / sigma ) 
-            # Therefore, f_Y(y) = phi( (log(y) - mu)/sigma ) * (y sigma)^(-1) => f_Y(y) = f_X( log_y ) / y
-            log_f_base = normal_dist.log_prob(log_y) - log_y
+            z_y = (log_y - mu) / (scale + eps)
+            std_normal = tfp.distributions.Normal(loc=tf.cast(0.0, tf.float32), scale=tf.cast(1.0, tf.float32))
+            log_f_base = std_normal.log_prob(z_y) - tf.math.log(scale + eps) - log_y
+            log_S_base = safe_log_sf(z_y)
             log_h_base = log_f_base - log_S_base
-
-            log_S_L = normal_dist.log_survival_function( log_L )
-            
-            gammas = get_constant_gammas( raw_gammas )
-            gamma_i_y = gamma_i_t(y, Li, Mi, gammas)
-            log_gamma_i_y = tf.math.log(gamma_i_t(y, L, M, gammas))
-
-            loglik_terms = delta * (log_h_base + log_gamma_i_y) + gamma_i_y * (log_S_base - log_S_L)
+            log_h = log_h_base + log_gamma_i_y
+    
+            loglik_terms = delta * log_h - H_y
             return -tf.reduce_sum(loglik_terms)
             
     elif(dist == "loglogistic"):
@@ -254,35 +325,28 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
         }
     
         def loglikelihood_loss(model, nn_output, data):
-            # Unpack your data tuple
             X, y, delta, L, M = data
-            eps = tf.constant(1.0e-07, dtype = tf.float32)
-            
-            a = model.get_variable("scale")
-            b = model.get_variable("shape")
-            raw_gammas = model.get_variable("raw_gammas")
-
-            log_y = tf.math.log(y + eps)
-            log_L = tf.math.log(L + eps)
-            
-            log_b = tf.math.log(b)
-            log_a = tf.math.log(a)
-
-            log_terms = tf.math.softplus( b*( log_y - log_a ) )
-            log_S_base = -log_terms
-            log_h_base = log_b - b * log_a + (b-1) * log_y - log_terms
-
-            log_terms_L = tf.math.softplus( b*( log_L - log_a ) )
-            log_S_L = -log_terms_L
-            
-            gammas = get_constant_gammas( raw_gammas )
-            gamma_i_y = gamma_i_t(y, Li, Mi, gammas)
-            log_gamma_i_y = tf.math.log(gamma_i_t(y, L, M, gammas))
-
-            loglik_terms = delta * (log_h_base + log_gamma_i_y) + gamma_i_y * (log_S_base - log_S_L)
-            return -tf.reduce_sum(loglik_terms)
-            
+            eps = tf.constant(1.0e-07, dtype=tf.float32)
     
+            shape = model.get_variable("shape")
+            scale = model.get_variable("scale")
+            raw_gammas = model.get_variable("raw_gammas")
+            gammas = get_constant_gammas(raw_gammas)
+    
+            H_y = get_H(y, L, M, lambda u: H0_loglogistic(u, shape, scale), gammas, r_z = 0.0)
+    
+            gamma_i_y = gamma_i_t(y, L, M, gammas)
+            log_gamma_i_y = tf.math.log(gamma_i_y + eps)
+    
+            log_y = tf.math.log(y + eps)
+            log_scale = tf.math.log(scale + eps)
+            log_shape = tf.math.log(shape + eps)
+            log_terms = tf.math.softplus(shape * (log_y - log_scale))
+            log_h_base = log_shape - shape * log_scale + (shape - 1.0) * log_y - log_terms
+            log_h = log_h_base + log_gamma_i_y
+    
+            loglik_terms = delta * log_h - H_y
+            return -tf.reduce_sum(loglik_terms)    
     else:
         raise Exception("Error: Distribution {} is not available".format(dist))
         
