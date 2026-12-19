@@ -213,13 +213,8 @@ def get_H(t, Li, Mi, H0, gammas, r_z = 0.0):
     a_ij = tf.clip_by_value(shift + jm1_12, L_col, t_col)  # (N, 12)
     b_ij = tf.clip_by_value(shift + j_12, L_col, t_col)    # (N, 12)
 
-    
     H_base = tf.math.reduce_sum(gammas_row * (H0(b_ij) - H0(a_ij)), axis = -1, keepdims = True)
     H = tf.math.exp(r_z_t) * H_base
-
-    # print("H_base", H_base.shape)
-    # print("H", H.shape)
-    # print("Final", tf.reshape(H, t_shape).shape)
     return tf.reshape(H, t_shape)
 
 def get_simple_model( dist, theta_init = None, warmup_times = None ):
@@ -244,18 +239,13 @@ def get_simple_model( dist, theta_init = None, warmup_times = None ):
             gammas = get_constant_gammas(raw_gammas)
     
             H_y = get_H(y, L, M, lambda u: H0_exp(u, scale), gammas, r_z = 0.0)
-            # print("H_y", H_y.shape)
     
             gamma_i_y = gamma_i_t(y, L, M, gammas, periodic = False)
             log_gamma_i_y = tf.math.log(gamma_i_y + eps)
-            # print("gamma_i_y", gamma_i_y.shape)
-        
             
             log_h = -tf.math.log(scale + eps) + log_gamma_i_y
     
             loglik_terms = delta * log_h - H_y
-
-            # print("loglik_terms", loglik_terms)
             return -tf.reduce_sum(loglik_terms)
 
     elif(dist == "weibull"):
@@ -399,25 +389,31 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
 
         parameters = {
             "scale": {"link": tf.math.softplus, "link_inv": softplus_inv, "par_type": "nn", "shape": 1, "init": None, "warmup_time": None},
-            "beta": {"link": tf.identity, "link_inv": tf.identity, "par_type": "independent", "shape": X.shape[1], "init": None, "warmup_time": None}
+            "beta": {"link": tf.identity, "link_inv": tf.identity, "par_type": "independent", "shape": X.shape[1], "init": None, "warmup_time": None},
+            "raw_gammas": {"link": tf.identity, "link_inv": tf.identity, "par_type": "independent", "shape": 11, "init": None, "warmup_time": None}
         }
-
+        
         def loglikelihood_loss(model, nn_output, data):
             # Unpack your data tuple
-            X, z, y, delta, L = data
+            X, z, y, delta, L, M = data
             eps = tf.constant(1.0e-07, dtype = tf.float32)
 
             # Scale of the exponential distribution
             scale = model.get_variable("scale", nn_output)
             # Linear coefficients
             beta = model.get_variable("beta")[:,None]
-
-            log_h0 = - tf.math.log(scale + eps)
-            log_S0 = - y / scale
-            log_S0_L = - L / scale
+            raw_gammas = model.get_variable("raw_gammas")
+            gammas = get_constant_gammas(raw_gammas)
 
             r_z = tf.matmul(z, beta)
-            loglik_terms = delta * ( r_z + log_h0 ) + tf.math.exp(r_z) * (log_S0 - log_S0_L)
+            H_y = get_H(y, L, M, lambda u: H0_exp(u, scale), gammas, r_z = r_z)
+
+            gamma_i_y = gamma_i_t(y, L, M, gammas, periodic = False)
+            log_gamma_i_y = tf.math.log(gamma_i_y + eps)
+            log_h_base = -tf.math.log(scale + eps)
+            log_h = r_z + log_h_base + log_gamma_i_y
+            
+            loglik_terms = delta * log_h - H_y
             return -tf.reduce_sum(loglik_terms)
             
     elif(dist == "weibull"):
@@ -435,29 +431,31 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
         parameters = {
             "shape": {"link": tf.math.softplus, "link_inv": softplus_inv, "par_type": "nn", "shape": 1, "init": None, "warmup_time": None},
             "scale": {"link": tf.math.softplus, "link_inv": softplus_inv, "par_type": "nn", "shape": 1, "init": None, "warmup_time": None},
-            "beta": {"link": tf.identity, "link_inv": tf.identity, "par_type": "independent", "shape": X.shape[1], "init": None, "warmup_time": None}
+            "beta": {"link": tf.identity, "link_inv": tf.identity, "par_type": "independent", "shape": X.shape[1], "init": None, "warmup_time": None},
+            "raw_gammas": {"link": tf.identity, "link_inv": tf.identity, "par_type": "independent", "shape": 11, "init": None, "warmup_time": None}
         }
-    
+        
         def loglikelihood_loss(model, nn_output, data):
             # Unpack your data tuple
-            X, z, y, delta, L = data
+            X, z, y, delta, L, M = data
             eps = tf.constant(1.0e-07, dtype = tf.float32)
             
-            k = model.get_variable("shape", nn_output)
-            lam = model.get_variable("scale", nn_output)
+            shape = model.get_variable("shape", nn_output)
+            scale = model.get_variable("scale", nn_output)
             beta = model.get_variable("beta")[:,None]
+            raw_gammas = model.get_variable("raw_gammas")
+            gammas = get_constant_gammas(raw_gammas)
 
-            log_k = tf.math.log(k)
-            log_lam = tf.math.log(lam)
-            log_y = tf.math.log(y + eps)
-            log_L = tf.math.log(L + eps)
-
-            log_h0 = log_k - k * log_lam + (k-1)*log_y
-            log_S0 = - (y / lam)**k
-            log_S0_L = - (L / lam)**k
-            
             r_z = tf.matmul(z, beta)
-            loglik_terms = delta * ( r_z + log_h0 ) + tf.math.exp(r_z) * (log_S0 - log_S0_L)
+            H_y = get_H(y, L, M, lambda u: H0_weibull(u, shape, scale), gammas, r_z = r_z)
+            
+            gamma_i_y = gamma_i_t(y, L, M, gammas)
+            log_gamma_i_y = tf.math.log(gamma_i_y + eps)
+    
+            log_h_base = tf.math.log(shape + eps) - shape * tf.math.log(scale + eps) + (shape - 1.0) * tf.math.log(y + eps)
+            log_h = r_z + log_h_base + log_gamma_i_y
+            
+            loglik_terms = delta * log_h - H_y
             return -tf.reduce_sum(loglik_terms)
             
     elif(dist == "lognormal"):
@@ -475,35 +473,36 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
         parameters = {
             "mu": {"link": tf.identity, "link_inv": tf.identity, "par_type": "nn", "shape": 1, "init": None, "warmup_time": None},
             "scale": {"link": tf.math.softplus, "link_inv": softplus_inv, "par_type": "nn", "shape": 1, "init": None, "warmup_time": None},
-            "beta": {"link": tf.identity, "link_inv": tf.identity, "par_type": "independent", "shape": X.shape[1], "init": None, "warmup_time": None}
+            "beta": {"link": tf.identity, "link_inv": tf.identity, "par_type": "independent", "shape": X.shape[1], "init": None, "warmup_time": None},
+            "raw_gammas": {"link": tf.identity, "link_inv": tf.identity, "par_type": "independent", "shape": 11, "init": None, "warmup_time": None}
         }
-    
+            
         def loglikelihood_loss(model, nn_output, data):
             # Unpack your data tuple
-            X, z, y, delta, L = data
+            X, z, y, delta, L, M = data
             eps = tf.constant(1.0e-07, dtype = tf.float32)
             
             mu = model.get_variable("mu", nn_output)
             scale = model.get_variable("scale", nn_output)
             beta = model.get_variable("beta")[:,None]
+            raw_gammas = model.get_variable("raw_gammas")
+            gammas = get_constant_gammas(raw_gammas)
 
-            normal_dist = tfp.distributions.Normal(loc = mu, scale = scale)
-
-            log_y = tf.math.log(y + eps)
-            log_L = tf.math.log(L + eps)
-            
-            # Y ~ Lognormal(mu, sigma) => X = log(Y) ~ N(mu, sigma²)
-            # P(Y > y) = P(log(Y) > log(y)) = P(X > log(y)) = S_N( log(y) )
-            log_S0 = normal_dist.log_survival_function(log_y)
-            # P(Y <= y) = Phi( (log(y) - mu) / sigma ) 
-            # Therefore, f_Y(y) = phi( (log(y) - mu)/sigma ) * (y sigma)^(-1) => f_Y(y) = f_X( log_y ) / y
-            log_f0 = normal_dist.log_prob(log_y) - log_y
-            log_h0 = log_f0 - log_S0
-
-            log_S0_L = normal_dist.log_survival_function(log_L)
-            
             r_z = tf.matmul(z, beta)
-            loglik_terms = delta * ( r_z + log_h0 ) + tf.math.exp(r_z) * (log_S0 - log_S0_L)
+            H_y = get_H(y, L, M, lambda u: H0_lognormal(u, mu, scale), gammas, r_z = r_z)
+
+            gamma_i_y = gamma_i_t(y, L, M, gammas)
+            log_gamma_i_y = tf.math.log(gamma_i_y + eps)
+            
+            log_y = tf.math.log(y + eps)
+            z_y = (log_y - mu) / (scale + eps)
+            std_normal = tfp.distributions.Normal(loc=tf.cast(0.0, tf.float32), scale=tf.cast(1.0, tf.float32))
+            log_f_base = std_normal.log_prob(z_y) - tf.math.log(scale + eps) - log_y
+            log_S_base = safe_log_sf(z_y)
+            log_h_base = log_f_base - log_S_base
+            log_h = r_z + log_h_base + log_gamma_i_y
+            
+            loglik_terms = delta * log_h - H_y
             return -tf.reduce_sum(loglik_terms)
             
     elif(dist == "loglogistic"):
@@ -511,45 +510,40 @@ def get_PH_model( X, dist, theta_init = None, beta_init = None, warmup_times = N
 
         def softplus_inv(u):
             return tf.math.log(tf.math.exp(u) - 1)
-        
-        # parameters = {
-        #     "scale": {"link": tf.math.exp, "link_inv": tf.math.log, "par_type": "nn", "shape": 1, "init": None, "warmup_time": 0},
-        #     "shape": {"link": tf.math.exp, "link_inv": tf.math.log, "par_type": "nn", "shape": 1, "init": None, "warmup_time": 0},
-        #     "beta": {"link": tf.identity, "link_inv": tf.identity, "par_type": "independent", "shape": X.shape[1], "init": beta_init, "warmup_time": 0}
-        # }
 
         parameters = {
             "scale": {"link": tf.math.softplus, "link_inv": softplus_inv, "par_type": "nn", "shape": 1, "init": None, "warmup_time": None},
             "shape": {"link": tf.math.softplus, "link_inv": softplus_inv, "par_type": "nn", "shape": 1, "init": None, "warmup_time": None},
-            "beta": {"link": tf.identity, "link_inv": tf.identity, "par_type": "independent", "shape": X.shape[1], "init": None, "warmup_time": None}
+            "beta": {"link": tf.identity, "link_inv": tf.identity, "par_type": "independent", "shape": X.shape[1], "init": None, "warmup_time": None},
+            "raw_gammas": {"link": tf.identity, "link_inv": tf.identity, "par_type": "independent", "shape": 11, "init": None, "warmup_time": None}
         }
-    
+        
         def loglikelihood_loss(model, nn_output, data):
             # Unpack your data tuple
-            X, z, y, delta, L = data
+            X, z, y, delta, L, M = data
             eps = tf.constant(1.0e-07, dtype = tf.float32)
             
-            a = model.get_variable("scale", nn_output)
-            b = model.get_variable("shape", nn_output)
+            scale = model.get_variable("scale", nn_output)
+            shape = model.get_variable("shape", nn_output)
             beta = model.get_variable("beta")[:,None]
+            raw_gammas = model.get_variable("raw_gammas")
+            gammas = get_constant_gammas(raw_gammas)
 
-            log_y = tf.math.log(y + eps)
-            log_L = tf.math.log(L + eps)
-            
-            log_b = tf.math.log(b)
-            log_a = tf.math.log(a)
-            log_terms = tf.math.softplus( b*( log_y - log_a ) )
-            log_h0 = log_b - b * log_a + (b-1)*log_y - log_terms
-            log_S0 = -log_terms
-
-            log_terms_L = tf.math.softplus( b*( log_L - log_a ) )
-            log_S0_L = -log_terms_L
-            
             r_z = tf.matmul(z, beta)
-            loglik_terms = delta * ( r_z + log_h0 ) + tf.math.exp(r_z) * (log_S0 - log_S0_L)
+            H_y = get_H(y, L, M, lambda u: H0_loglogistic(u, shape, scale), gammas, r_z = r_z)
+
+            gamma_i_y = gamma_i_t(y, L, M, gammas)
+            log_gamma_i_y = tf.math.log(gamma_i_y + eps)
+    
+            log_y = tf.math.log(y + eps)
+            log_scale = tf.math.log(scale + eps)
+            log_shape = tf.math.log(shape + eps)
+            log_terms = tf.math.softplus(shape * (log_y - log_scale))
+            log_h_base = log_shape - shape * log_scale + (shape - 1.0) * log_y - log_terms
+            log_h = r_z + log_h_base + log_gamma_i_y
+    
+            loglik_terms = delta * log_h - H_y
             return -tf.reduce_sum(loglik_terms)
-            
-        
 
     # Cycle through all parameters and set the initial value corresponding to a zero unconstrained value
     for par_name in parameters:
@@ -627,11 +621,16 @@ def build_PH_model( Z, dist, theta_init = None, beta_init = None, warmup_times =
 
     return parameters, loglikelihood_loss, neural_network, neural_network_call, neural_network_call_nolast
 
-def get_survival_exp(model, y_train, delta_train, L_train, z_train, X_train, y_test, delta_test, L_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
+def get_survival_exp(model, y_train, delta_train, L_train, M_train, z_train, X_train, y_test, delta_test, L_test, M_test, z_test, X_test, t0 = 0.0, ngrid = 100, simple = False, min_prob = 0.01):
+
+    raw_gammas = model.predict("raw_gammas")
+    gammas = get_constant_gammas( tf.cast(raw_gammas, tf.float32) )
 
     if(simple):
         scale_train = model.predict("scale")
         scale_test = model.predict("scale")
+        r_z_train = 0.0
+        r_z_test = 0.0
         exp_r_z_train = 1.0
         exp_r_z_test = 1.0
     else:
@@ -656,9 +655,7 @@ def get_survival_exp(model, y_train, delta_train, L_train, z_train, X_train, y_t
     log_S0_t0_test = -t0 / scale_test
 
     # Log baseline survival at observed and L times (conditioned on individual L)
-    log_S0_train = - y_train / scale_train
     log_S0_L_train = - L_train / scale_train
-    log_S0_test = - y_test / scale_test
     log_S0_L_test = - L_test / scale_test
 
     # Grid survival curves conditioned on common threshold t0
@@ -666,9 +663,12 @@ def get_survival_exp(model, y_train, delta_train, L_train, z_train, X_train, y_t
     S_ts_train = np.exp( exp_r_z_train * (log_S0_ts_train - log_S0_t0_train) )
     S_ts_test = np.exp( exp_r_z_test * (log_S0_ts_test - log_S0_t0_test) )
 
-    # Observed cumulative hazard and survival conditioned on individual L
-    H_train = -exp_r_z_train * (log_S0_train - log_S0_L_train)
-    H_test = -exp_r_z_test * (log_S0_test - log_S0_L_test)
+    # Observed cumulative hazard and survival conditioned on individual L (Lexis seasonal formulation)
+    scale_train_col = scale_train if simple else scale_train[:,None]
+    scale_test_col = scale_test if simple else scale_test[:,None]
+
+    H_train = get_H(y_train, L_train, M_train, lambda u: H0_exp(u, scale_train_col), gammas, r_z = r_z_train).numpy()
+    H_test = get_H(y_test, L_test, M_test, lambda u: H0_exp(u, scale_test_col), gammas, r_z = r_z_test).numpy()
 
     S_train = np.exp(-H_train)
     S_test = np.exp(-H_test)
@@ -693,6 +693,9 @@ def get_survival_exp(model, y_train, delta_train, L_train, z_train, X_train, y_t
         "delta_test": delta_test.astype("float32"),
         "L_train": L_train.astype("float32"),
         "L_test": L_test.astype("float32"),
+        "M_train": M_train.astype("float32"),
+        "M_test": M_test.astype("float32"),
+        "gammas": gammas,
         "ts_grid": ts_grid,
         "S_ts_train": S_ts_train,
         "S_ts_test": S_ts_test,
@@ -708,13 +711,18 @@ def get_survival_exp(model, y_train, delta_train, L_train, z_train, X_train, y_t
     # Convert all values in the dict to numpy
     return {key: format_numpy(return_dict[key]).astype("float32") for key in return_dict}
 
-def get_survival_weibull(model, y_train, delta_train, L_train, z_train, X_train, y_test, delta_test, L_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
+def get_survival_weibull(model, y_train, delta_train, L_train, M_train, z_train, X_train, y_test, delta_test, L_test, M_test, z_test, X_test, t0 = 0.0, ngrid = 100, simple = False, min_prob = 0.01):
+
+    raw_gammas = model.predict("raw_gammas")
+    gammas = get_constant_gammas( tf.cast(raw_gammas, tf.float32) )
 
     if(simple):
         shape_train = model.predict("shape")
         scale_train = model.predict("scale")
         shape_test = shape_train
         scale_test = scale_train
+        r_z_train = 0.0
+        r_z_test = 0.0
         exp_r_z_train = 1.0
         exp_r_z_test = 1.0
     else:
@@ -743,18 +751,21 @@ def get_survival_weibull(model, y_train, delta_train, L_train, z_train, X_train,
     log_S0_t0_test = -(t0 / scale_test)**shape_test
 
     # Log baseline survival at observed and L times (conditioned on individual L)
-    log_S0_train = -(y_train / scale_train)**shape_train
     log_S0_L_train = -(L_train / scale_train)**shape_train
-    log_S0_test = -(y_test / scale_test)**shape_test
     log_S0_L_test = -(L_test / scale_test)**shape_test
 
     # Grid survival curves conditioned on common threshold t0
     S_ts_train = np.exp( exp_r_z_train * (log_S0_ts_train - log_S0_t0_train) )
     S_ts_test = np.exp( exp_r_z_test * (log_S0_ts_test - log_S0_t0_test) )
 
-    # Observed cumulative hazard and survival conditioned on individual L
-    H_train = -exp_r_z_train * (log_S0_train - log_S0_L_train)
-    H_test = -exp_r_z_test * (log_S0_test - log_S0_L_test)
+    # Observed cumulative hazard and survival conditioned on individual L (Lexis seasonal formulation)
+    shape_train_col = shape_train if simple else shape_train[:,None]
+    scale_train_col = scale_train if simple else scale_train[:,None]
+    shape_test_col = shape_test if simple else shape_test[:,None]
+    scale_test_col = scale_test if simple else scale_test[:,None]
+
+    H_train = get_H(y_train, L_train, M_train, lambda u: H0_weibull(u, shape_train_col, scale_train_col), gammas, r_z = r_z_train).numpy()
+    H_test = get_H(y_test, L_test, M_test, lambda u: H0_weibull(u, shape_test_col, scale_test_col), gammas, r_z = r_z_test).numpy()
 
     S_train = np.exp(-H_train)
     S_test = np.exp(-H_test)
@@ -779,6 +790,9 @@ def get_survival_weibull(model, y_train, delta_train, L_train, z_train, X_train,
         "delta_test": delta_test.astype("float32"),
         "L_train": L_train.astype("float32"),
         "L_test": L_test.astype("float32"),
+        "M_train": M_train.astype("float32"),
+        "M_test": M_test.astype("float32"),
+        "gammas": gammas,
         "ts_grid": ts_grid,
         "S_ts_train": S_ts_train,
         "S_ts_test": S_ts_test,
@@ -795,13 +809,19 @@ def get_survival_weibull(model, y_train, delta_train, L_train, z_train, X_train,
     return {key: format_numpy(return_dict[key]).astype("float32") for key in return_dict}
 
 
-def get_survival_lognormal(model, y_train, delta_train, L_train, z_train, X_train, y_test, delta_test, L_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
+def get_survival_lognormal(model, y_train, delta_train, L_train, M_train, z_train, X_train, y_test, delta_test, L_test, M_test, z_test, X_test, t0 = 0.0, ngrid = 100, simple = False, min_prob = 0.01):
     eps = 1.0e-7
+
+    raw_gammas = model.predict("raw_gammas")
+    gammas = get_constant_gammas( tf.cast(raw_gammas, tf.float32) )
+
     if(simple):
         mu_train = model.predict("mu")
         scale_train = model.predict("scale")
         mu_test = mu_train
         scale_test = scale_train
+        r_z_train = 0.0
+        r_z_test = 0.0
         exp_r_z_train = 1.0
         exp_r_z_test = 1.0
     else:
@@ -830,18 +850,21 @@ def get_survival_lognormal(model, y_train, delta_train, L_train, z_train, X_trai
     log_S0_t0_test = norm.logsf( np.log(t0 + eps), loc = mu_test, scale = scale_test )
 
     # Log baseline survival at observed and L times (conditioned on individual L)
-    log_S0_train = norm.logsf( np.log(y_train + eps), loc = mu_train, scale = scale_train )
     log_S0_L_train = norm.logsf( np.log(L_train + eps), loc = mu_train, scale = scale_train )
-    log_S0_test = norm.logsf( np.log(y_test + eps), loc = mu_test, scale = scale_test )
     log_S0_L_test = norm.logsf( np.log(L_test + eps), loc = mu_test, scale = scale_test )
 
     # Grid survival curves conditioned on common threshold t0
     S_ts_train = np.exp( exp_r_z_train * (log_S0_ts_train - log_S0_t0_train) )
     S_ts_test = np.exp( exp_r_z_test * (log_S0_ts_test - log_S0_t0_test) )
 
-    # Observed cumulative hazard and survival conditioned on individual L
-    H_train = -exp_r_z_train * (log_S0_train - log_S0_L_train)
-    H_test = -exp_r_z_test * (log_S0_test - log_S0_L_test)
+    # Observed cumulative hazard and survival conditioned on individual L (Lexis seasonal formulation)
+    mu_train_col = mu_train if simple else mu_train[:,None]
+    scale_train_col = scale_train if simple else scale_train[:,None]
+    mu_test_col = mu_test if simple else mu_test[:,None]
+    scale_test_col = scale_test if simple else scale_test[:,None]
+
+    H_train = get_H(y_train, L_train, M_train, lambda u: H0_lognormal(u, mu_train_col, scale_train_col), gammas, r_z = r_z_train).numpy()
+    H_test = get_H(y_test, L_test, M_test, lambda u: H0_lognormal(u, mu_test_col, scale_test_col), gammas, r_z = r_z_test).numpy()
 
     S_train = np.exp(-H_train)
     S_test = np.exp(-H_test)
@@ -866,6 +889,9 @@ def get_survival_lognormal(model, y_train, delta_train, L_train, z_train, X_trai
         "delta_test": delta_test.astype("float32"),
         "L_train": L_train.astype("float32"),
         "L_test": L_test.astype("float32"),
+        "M_train": M_train.astype("float32"),
+        "M_test": M_test.astype("float32"),
+        "gammas": gammas,
         "ts_grid": ts_grid,
         "S_ts_train": S_ts_train,
         "S_ts_test": S_ts_test,
@@ -882,15 +908,20 @@ def get_survival_lognormal(model, y_train, delta_train, L_train, z_train, X_trai
     return {key: format_numpy(return_dict[key]).astype("float32") for key in return_dict}
 
 
-def get_survival_loglogistic(model, y_train, delta_train, L_train, z_train, X_train, y_test, delta_test, L_test, z_test, X_test, t0 = 0.25, ngrid = 100, simple = False, min_prob = 0.01):
+def get_survival_loglogistic(model, y_train, delta_train, L_train, M_train, z_train, X_train, y_test, delta_test, L_test, M_test, z_test, X_test, t0 = 0.0, ngrid = 100, simple = False, min_prob = 0.01):
 
     eps = 1.0e-7
+
+    raw_gammas = model.predict("raw_gammas")
+    gammas = get_constant_gammas( tf.cast(raw_gammas, tf.float32) )
 
     if(simple):
         scale_train = model.predict("scale")
         shape_train = model.predict("shape")
         scale_test = scale_train
         shape_test = shape_train
+        r_z_train = 0.0
+        r_z_test = 0.0
         exp_r_z_train = 1.0
         exp_r_z_test = 1.0
     else:
@@ -922,18 +953,21 @@ def get_survival_loglogistic(model, y_train, delta_train, L_train, z_train, X_tr
     log_S0_t0_test = -np.logaddexp( 0.0, shape_test * (np.log(t0 + eps) - log_scale_test) )
 
     # Log baseline survival at observed and L times (conditioned on individual L)
-    log_S0_train = -np.logaddexp( 0.0, shape_train * (np.log(y_train + eps) - log_scale_train) )
     log_S0_L_train = -np.logaddexp( 0.0, shape_train * (np.log(L_train + eps) - log_scale_train) )
-    log_S0_test = -np.logaddexp( 0.0, shape_test * (np.log(y_test + eps) - log_scale_test) )
     log_S0_L_test = -np.logaddexp( 0.0, shape_test * (np.log(L_test + eps) - log_scale_test) )
 
     # Grid survival curves conditioned on common threshold t0
     S_ts_train = np.exp( exp_r_z_train * (log_S0_ts_train - log_S0_t0_train) )
     S_ts_test = np.exp( exp_r_z_test * (log_S0_ts_test - log_S0_t0_test) )
 
-    # Observed cumulative hazard and survival conditioned on individual L
-    H_train = -exp_r_z_train * (log_S0_train - log_S0_L_train)
-    H_test = -exp_r_z_test * (log_S0_test - log_S0_L_test)
+    # Observed cumulative hazard and survival conditioned on individual L (Lexis seasonal formulation)
+    shape_train_col = shape_train if simple else shape_train[:,None]
+    scale_train_col = scale_train if simple else scale_train[:,None]
+    shape_test_col = shape_test if simple else shape_test[:,None]
+    scale_test_col = scale_test if simple else scale_test[:,None]
+
+    H_train = get_H(y_train, L_train, M_train, lambda u: H0_loglogistic(u, shape_train_col, scale_train_col), gammas, r_z = r_z_train).numpy()
+    H_test = get_H(y_test, L_test, M_test, lambda u: H0_loglogistic(u, shape_test_col, scale_test_col), gammas, r_z = r_z_test).numpy()
 
     S_train = np.exp(-H_train)
     S_test = np.exp(-H_test)
@@ -958,6 +992,9 @@ def get_survival_loglogistic(model, y_train, delta_train, L_train, z_train, X_tr
         "delta_test": delta_test.astype("float32"),
         "L_train": L_train.astype("float32"),
         "L_test": L_test.astype("float32"),
+        "M_train": M_train.astype("float32"),
+        "M_test": M_test.astype("float32"),
+        "gammas": gammas,
         "ts_grid": ts_grid,
         "S_ts_train": S_ts_train,
         "S_ts_test": S_ts_test,

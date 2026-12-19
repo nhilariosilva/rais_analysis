@@ -11,7 +11,7 @@ import matplotlib.pyplot as plt
 
 # -------------------------------------- Residuals for Anderson-Darling test statistics --------------------------------------
 
-def compute_randomized_residuals_censoring(H_y, delta, seed=42):
+def compute_randomized_residuals_censoring(H_y, delta, seed = 42):
     rng = np.random.default_rng(seed)
     H_y = np.asarray(H_y, dtype=np.float64).flatten()
     delta = np.asarray(delta).flatten()
@@ -144,7 +144,7 @@ def hartman_c_index(y, entry, risk, delta, tau_a = 0.0, tau_d = None):
 #         "cindex": hartman_cindex_value
 #     }
 
-def get_model_metrics(model_results, train_set=False, tau_a=None, tau_d=None, dt_grid=1.0/120.0):
+def get_model_metrics(model_results, train_set = False, tau_a = None, tau_d = None, dt_grid = 1.0/120.0, include_c_index = True):
     # Swap train/test entries on a shallow copy when evaluating on the training set
     if train_set:
         model_results = model_results.copy()
@@ -159,63 +159,68 @@ def get_model_metrics(model_results, train_set=False, tau_a=None, tau_d=None, dt
     ts_grid = np.asarray(model_results["ts_grid"], dtype=np.float64).flatten()
     y_eval = np.asarray(model_results["y_test"], dtype=np.float64).flatten()
     delta_eval = np.asarray(model_results["delta_test"], dtype=np.float64).flatten()
-    entry_eval = np.asarray(model_results["entry_test"], dtype=np.float64).flatten()
+    entry_eval = np.asarray(model_results["L_test"], dtype=np.float64).flatten()
     w_eval = np.asarray(model_results["w_ts_test"], dtype=np.float64).flatten()
     S_ts_eval = np.asarray(model_results["S_ts_test"], dtype=np.float64)
 
     # Left-truncated Kaplan-Meier baseline
     km_baseline = lifelines.KaplanMeierFitter()
-    km_baseline.fit(y_eval, delta_eval, entry=entry_eval)
+    km_baseline.fit(y_eval, delta_eval, entry = entry_eval)
     km_t = km_baseline.survival_function_at_times(ts_grid).to_numpy()
 
     # RMSE-KM
-    S_ts_marg_test = np.average(S_ts_eval, axis=1, weights=w_eval)
+    S_ts_marg_test = np.average(S_ts_eval, axis=1, weights = w_eval)
     rmse_km = float(np.sqrt(np.mean((km_t - S_ts_marg_test) ** 2)))
 
     # Interval-Randomized Normalized Quantile Residuals (Dunn-Smyth)
-    H_hi = np.asarray(model_results["H_test"], dtype=np.float64).flatten()
-    gap = y_eval - entry_eval
-    H_lo = np.where(
-        gap <= dt_grid + 1e-6,
-        0.0,
-        H_hi * (gap - dt_grid) / np.maximum(gap, 1e-12),
-    )
+    # H_hi = np.asarray(model_results["H_test"], dtype=np.float64).flatten()
+    # gap = y_eval - entry_eval
+    # H_lo = np.where(
+    #     gap <= dt_grid + 1e-6,
+    #     0.0,
+    #     H_hi * (gap - dt_grid) / np.maximum(gap, 1e-12),
+    # )
 
-    rand_resid_norm = compute_randomized_residuals_interval(H_lo, H_hi, delta_eval)
+    # rand_resid_norm = compute_randomized_residuals_interval(H_lo, H_hi, delta_eval)
+    rand_resid_norm = compute_randomized_residuals_censoring(model_results["H_test"], delta_eval)
     ad_test_statistic = float(anderson(rand_resid_norm, "norm", method="interpolate").statistic)
 
-    # Hartman C-index Score
-    # tau_a: lower time bound (T_i > tau_a) keeping left-truncation IPW weights bounded in the left tail
-    # tau_d: upper time bound (T_i < tau_d) keeping censoring/at-risk IPW weights bounded in the right tail
-    if tau_a is None:
-        tau_a = float(model_results["t0"])
-    if tau_d is None:
-        tau_d = float(np.quantile(y_eval, 0.95))
-
-    # Integrate RMST over the evaluated horizon [tau_a, tau_d]
-    grid_mask = (ts_grid >= tau_a - 1e-7) & (ts_grid <= tau_d + 1e-7)
-    t_sub = ts_grid[grid_mask]
-    S_sub = S_ts_eval[grid_mask, :]
-
-    rmst = np.trapezoid(S_sub, t_sub, axis=0)
-    if rmst.shape[0] == 1:
-        rmst = np.repeat(rmst, len(y_eval))
-
-    hartman_cindex_value = hartman_c_index(
-        y=y_eval,
-        entry=entry_eval,
-        risk=-rmst,
-        delta=delta_eval,
-        tau_a=tau_a,
-        tau_d=tau_d,
-    )["ipw_ltrc"]
-
-    return {
+    return_dict = {
         "resid_norm": rand_resid_norm,
         "rmse_km": rmse_km,
-        "ad": ad_test_statistic,
-        "cindex": hartman_cindex_value,
+        "ad": ad_test_statistic
     }
+    
+    if(include_c_index):
+        # Hartman C-index Score
+        # tau_a: lower time bound (T_i > tau_a) keeping left-truncation IPW weights bounded in the left tail
+        # tau_d: upper time bound (T_i < tau_d) keeping censoring/at-risk IPW weights bounded in the right tail
+        if tau_a is None:
+            tau_a = float(model_results["t0"])
+        if tau_d is None:
+            tau_d = float(np.quantile(y_eval, 0.95))
+    
+        # Integrate RMST over the evaluated horizon [tau_a, tau_d]
+        grid_mask = (ts_grid >= tau_a - 1e-7) & (ts_grid <= tau_d + 1e-7)
+        t_sub = ts_grid[grid_mask]
+        S_sub = S_ts_eval[grid_mask, :]
+    
+        rmst = np.trapezoid(S_sub, t_sub, axis=0)
+        if rmst.shape[0] == 1:
+            rmst = np.repeat(rmst, len(y_eval))
+    
+        hartman_cindex_value = hartman_c_index(
+            y=y_eval,
+            entry=entry_eval,
+            risk=-rmst,
+            delta=delta_eval,
+            tau_a=tau_a,
+            tau_d=tau_d,
+        )["ipw_ltrc"]
+
+        return_dict["cindex"] = hartman_cindex_value
+
+    return return_dict
 
 def plot_worm(residuals, ax = None, title = "Worm Plot"):
     '''
